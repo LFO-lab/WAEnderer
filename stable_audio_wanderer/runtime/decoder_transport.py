@@ -9,6 +9,7 @@ generation-tagged live window changes.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from concurrent.futures import ThreadPoolExecutor
 import copy
@@ -19,6 +20,7 @@ from typing import Optional, Tuple
 import numpy as np
 
 from .decoder_player import DecoderPlayer, GENERATION_TRANSITION_SAMPLES
+from .descriptor_navigation import DescriptorNavigationEngine
 from .manual_windows import build_file_bounded_latent_window
 from .overlap_add import StreamingFullOverlapAdd
 from .wander_windows import WanderWindowPlanner
@@ -76,6 +78,7 @@ class DecoderTransportController:
         z_std: np.ndarray,
         manual_points: Optional[np.ndarray] = None,
         descriptor_corpus: Optional[DescriptorCorpus] = None,
+        descriptor_engine: Optional[DescriptorNavigationEngine] = None,
         unit_start_idx: Optional[np.ndarray] = None,
         unit_end_idx: Optional[np.ndarray] = None,
         unit_graph_neighbors: Optional[np.ndarray] = None,
@@ -86,6 +89,7 @@ class DecoderTransportController:
         self.nav = nav
         self.manual = manual_engine
         self.descriptor_corpus = descriptor_corpus
+        self.descriptor_engine = descriptor_engine
         self.manifold = manifold
         self.decoder = player
         self.latent_decoder = latent_decoder
@@ -162,6 +166,7 @@ class DecoderTransportController:
         self._variation_amount = 0.25
         self._adaptive = AdaptiveWindow()
         self._manual_input_motion = AdaptiveWindow()
+        self._descriptor_input_motion = AdaptiveWindow()
         self._manual_texture = ManualTexture(self.Z_concat, self.Z_mean, self.Z_std)
         self._texture_tail = None
         self._texture_content = None
@@ -182,15 +187,43 @@ class DecoderTransportController:
     def set_mode(self, mode: str) -> Tuple[bool, str]:
         from stable_audio_wanderer.navigation_modes import normalize_mode
         mode = normalize_mode(mode)
-        if mode not in ("wander", "reorganized", "manual"):
+        if mode not in ("wander", "reorganized", "manual", "descriptors"):
             return False, f"invalid mode {mode!r}"
         if mode == "reorganized" and not self.nav.has_variant("reorganized"):
             return False, "reorganized mode unavailable (missing units artifact)"
+        if mode == "descriptors" and self.descriptor_engine is None:
+            return False, self._descriptor_unavailable_message()
         with self._lock:
             if self._running.is_set():
                 return False, "cannot change mode while transport is running"
             self.selected_mode = mode
         return True, f"mode set to {mode}"
+
+    def _descriptor_unavailable_message(self) -> str:
+        reason = self.descriptor_corpus.reason if self.descriptor_corpus is not None else None
+        return f"descriptors mode unavailable ({reason or 'missing descriptor data'})"
+
+    def _observe_descriptor_targets(self, targets: Mapping[str, float], *, reset: bool) -> None:
+        if reset:
+            self._descriptor_input_motion = AdaptiveWindow()
+        self._descriptor_input_motion.observe(
+            [targets[axis] for axis in sorted(targets)], time.monotonic()
+        )
+
+    def set_descriptor_targets(self, targets: Mapping[str, float]) -> Tuple[bool, str]:
+        engine = self.descriptor_engine
+        if engine is None:
+            return False, self._descriptor_unavailable_message()
+        with self._lock:
+            previous = engine.get_targets()
+            try:
+                engine.set_targets(targets)
+            except ValueError as exc:
+                return False, str(exc)
+            current = engine.get_targets()
+            if current != previous:
+                self._observe_descriptor_targets(current, reset=current.keys() != previous.keys())
+        return True, "descriptor targets updated"
 
     def set_manual_faders(self, faders) -> Tuple[bool, str]:
         try:
@@ -315,12 +348,16 @@ class DecoderTransportController:
             return
         now = time.monotonic()
         with self._lock:
-            input_motion = self._manual_input_motion
-            if self._active_mode == "manual" and input_motion.timestamp is not None:
+            mode = self._active_mode
+            input_motion = self._descriptor_input_motion if mode == "descriptors" else self._manual_input_motion
+            motion = 0.0
+            if mode in ("manual", "descriptors") and input_motion.timestamp is not None:
                 # Input events can shorten T even while a long decode is in flight.
                 elapsed = max(0.0, now - input_motion.timestamp)
-                self._adaptive.motion = max(self._adaptive.motion, input_motion.motion * np.exp(-elapsed / 0.25))
-            target = self._adaptive.choose(current, windows, now)
+                motion = input_motion.motion * np.exp(-elapsed / 0.25)
+                if mode == "manual":
+                    self._adaptive.motion = max(self._adaptive.motion, motion)
+            target = self._adaptive.choose(current, windows, now, input_motion=motion)
         if target != current:
             self.set_decoder_window(target, adaptive=True)
 
@@ -430,10 +467,17 @@ class DecoderTransportController:
 
         with self._lock:
             mode = self.selected_mode
-            if mode != "manual" and not self.nav.has_variant(mode):
-                return False, f"{mode} mode unavailable"
-            if mode != "manual" and not self.nav.set_policy_variant(mode):
-                return False, f"could not select navigation mode {mode}"
+            if mode == "descriptors":
+                engine = self.descriptor_engine
+                if engine is None:
+                    return False, self._descriptor_unavailable_message()
+                engine.reset()
+                self._observe_descriptor_targets(engine.get_targets(), reset=True)
+            elif mode != "manual":
+                if not self.nav.has_variant(mode):
+                    return False, f"{mode} mode unavailable"
+                if not self.nav.set_policy_variant(mode):
+                    return False, f"could not select navigation mode {mode}"
             self._active_mode = mode
             self._generation_counter += 1
             generation = self._generation_counter
@@ -452,13 +496,14 @@ class DecoderTransportController:
         self._texture_tail = None
         self._texture_content = None
         self._announce_generation(generation)
-        hold_index = self._stationary_hold_index(mode)
-        hold_metadata = self.latent_decoder.metadata_for(window)
-        self.decoder.capture_presentation_hold(
-            hold_index,
-            generation=generation,
-            samples_per_frame=int(hold_metadata.samples_per_latent),
-        )
+        if mode != "descriptors":
+            hold_index = self._stationary_hold_index(mode)
+            hold_metadata = self.latent_decoder.metadata_for(window)
+            self.decoder.capture_presentation_hold(
+                hold_index,
+                generation=generation,
+                samples_per_frame=int(hold_metadata.samples_per_latent),
+            )
 
         with self._stats_lock:
             self._decode_times_ms.clear()
@@ -563,6 +608,23 @@ class DecoderTransportController:
             indices,
         )
 
+    def _descriptor_request(self, generation: int, window: int) -> _DecodeRequest:
+        engine = self.descriptor_engine
+        if engine is None:
+            raise RuntimeError(self._descriptor_unavailable_message())
+        anchor = engine.step().frame_index
+        self._observe_centre(anchor, self.latent_decoder.metadata_for(window).latent_hop)
+        raw, plan = build_file_bounded_latent_window(
+            self.Z_concat,
+            self.file_offsets,
+            anchor,
+            window,
+            mean=self.Z_mean,
+            std=self.Z_std,
+            start_at_anchor=True,
+        )
+        return _DecodeRequest(generation, window, raw, plan.frame_indices)
+
     def _wander_request(
         self,
         generation: int,
@@ -631,6 +693,8 @@ class DecoderTransportController:
     def _lane_request(self, lane, mode):
         # One coordinator owns all navigation. Each stream has private planner,
         # texture, overlap-add and frame-tail state; corpus data is shared.
+        if mode == "descriptors":
+            return self._descriptor_request(lane.generation, lane.window)
         saved = (self.wander_planner, self._manual_texture, self._texture_tail, self._texture_content)
         self.wander_planner, self._manual_texture = lane.planner, lane.texture
         self._texture_tail, self._texture_content = lane.texture_tail, lane.texture_content
@@ -761,7 +825,9 @@ class DecoderTransportController:
                     # Planning after completion leaves navigation time outside
                     # the decode hop budget and can starve otherwise fast ORT.
                     # A lane owns its planner; no additional inference is queued.
-                    if valid and lane.future is not None and lane.next_request is None and buffered < threshold:
+                    # Descriptor targets are sampled at submission to coalesce live control changes.
+                    if (mode != "descriptors" and valid and lane.future is not None
+                            and lane.next_request is None and buffered < threshold):
                         lane.next_request = self._lane_request(lane, mode)
                         self._validate_request(lane.next_request)
                 time.sleep(0.002)

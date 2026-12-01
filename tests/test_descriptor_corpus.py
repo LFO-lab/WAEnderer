@@ -169,9 +169,17 @@ def test_preprocess_persists_trimmed_measurements_and_serve_reports_scale(monkey
             assert [axis["id"] for axis in state["descriptor_corpus"]["catalog"]] == expected_axes
             if expected_scale is None:
                 assert "no named" in state["descriptor_corpus"]["reason"]
+                available, reason = controller.set_mode("descriptors")
+                assert not available and "no named" in reason
             else:
                 np.testing.assert_array_equal(controller.descriptor_corpus.values.min(axis=0), 0)
                 np.testing.assert_array_equal(controller.descriptor_corpus.values.max(axis=0), 1)
+                assert controller.descriptor_engine.get_targets() == dict(zip(
+                    expected_axes[:2], np.median(controller.descriptor_corpus.values[:, :2], axis=0)
+                ))
+                assert controller.set_mode("descriptors")[0]
+                assert json.loads(broadcaster._get_state_json())["navigation"]["mode"] == "descriptors"
+                assert controller.set_descriptor_targets({expected_axes[0]: 0.0})[0]
         finally:
             broadcaster.unbind_nav_decoder()
             controller.close()

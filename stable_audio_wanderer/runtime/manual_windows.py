@@ -26,7 +26,7 @@ class ManualLatentWindowPlan:
 
     @property
     def repeated_final_frames(self) -> int:
-        return max(0, self.window_size - self.file_length)
+        return max(0, self.chunk_start + self.window_size - self.file_end)
 
     @property
     def is_short_file(self) -> bool:
@@ -67,12 +67,13 @@ def plan_file_bounded_latent_window(
     file_offsets: Sequence[int],
     *,
     frame_count: Optional[int] = None,
+    start_at_anchor: bool = False,
 ) -> ManualLatentWindowPlan:
-    """Clamp an anchor to a complete T-frame chunk within its source file.
+    """Plan a T-frame chunk within the anchor's source file.
 
-    For files at least T frames long, every planned index is unique and the
-    chunk shifts backward near the file end.  Only a file shorter than T is
-    padded, by repeating that file's final frame.
+    By default the chunk shifts backward near the file end to fit as many
+    distinct frames as possible. Starting at the anchor instead preserves
+    the selected first frame and pads the tail with the file's final frame.
     """
 
     window_size = int(window_size)
@@ -91,7 +92,7 @@ def plan_file_bounded_latent_window(
         )
 
     latest_start = max(file_start, file_end - window_size)
-    chunk_start = int(np.clip(anchor, file_start, latest_start))
+    chunk_start = anchor if start_at_anchor else min(anchor, latest_start)
     indices = np.minimum(
         chunk_start + np.arange(window_size, dtype=np.int64), file_end - 1
     )
@@ -155,6 +156,7 @@ def build_file_bounded_latent_window(
     *,
     mean: Optional[np.ndarray] = None,
     std: Optional[np.ndarray] = None,
+    start_at_anchor: bool = False,
 ) -> Tuple[np.ndarray, ManualLatentWindowPlan]:
     """Plan and assemble one complete file-local decoder input window."""
 
@@ -166,6 +168,7 @@ def build_file_bounded_latent_window(
         window_size=window_size,
         file_offsets=file_offsets,
         frame_count=int(latent_array.shape[0]),
+        start_at_anchor=start_at_anchor,
     )
     return (
         assemble_manual_latent_window(

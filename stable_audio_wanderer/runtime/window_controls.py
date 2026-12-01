@@ -23,9 +23,10 @@ class AdaptiveWindow:
         self.position = position.copy()
         self.timestamp = now
 
-    def choose(self, current, windows, now):
+    def choose(self, current, windows, now, *, input_motion=0.0):
         windows = sorted(windows)
-        target = 2 ** (math.log2(windows[-1]) - min(1.0, self.motion / 2.0)
+        motion = max(self.motion, input_motion)
+        target = 2 ** (math.log2(windows[-1]) - min(1.0, motion / 2.0)
                        * math.log2(windows[-1] / windows[0]))
         if current not in windows:
             result = min(windows, key=lambda value: abs(value - target))

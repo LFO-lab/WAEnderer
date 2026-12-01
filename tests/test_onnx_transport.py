@@ -6,6 +6,8 @@ import time
 import numpy as np
 import pytest
 
+from stable_audio_wanderer.io.descriptor_corpus import DescriptorCorpus
+from stable_audio_wanderer.runtime.descriptor_navigation import DescriptorNavigationEngine
 from stable_audio_wanderer.runtime.onnx_transport import OnnxTransportController
 from stable_audio_wanderer.vae.onnx_decoder import (
     DecodedAudioWindow,
@@ -367,6 +369,166 @@ def _controller(*, initial_mode="wander", initial_window=2):
         initial_window=initial_window,
     )
     return controller, decoder, player
+
+
+def _descriptor_controller(*, window=4, player=None):
+    decoder = FakeDecoder()
+    if player is None:
+        player = FakePlayer()
+    descriptor_values = np.arange(12, dtype=np.float32) / 16
+    values = np.column_stack((descriptor_values, 1 - descriptor_values))
+    values.setflags(write=False)
+    descriptors = DescriptorCorpus(values=values, axis_ids=("spec_centroid", "loudness_log_rms"))
+    offsets = [0, 6, 7, 12]
+    frame_file_ids = np.repeat(np.arange(3), np.diff(offsets))
+    latents = np.zeros((12, 256), dtype=np.float32)
+    latents[:, 0] = descriptor_values
+    controller = OnnxTransportController(
+        nav=FakeNavigation(),
+        manual_engine=FakeManual(),
+        manifold=FakeManifold(),
+        player=player,
+        latent_decoder=decoder,
+        z_concat=latents,
+        file_offsets=offsets,
+        frame_file_ids=frame_file_ids,
+        z_mean=np.full(256, 0.125, dtype=np.float32),
+        z_std=np.full(256, 0.5, dtype=np.float32),
+        descriptor_corpus=descriptors,
+        descriptor_engine=DescriptorNavigationEngine(descriptors),
+        initial_mode="descriptors",
+        initial_window=window,
+    )
+    return controller, decoder, player
+
+
+@pytest.mark.parametrize(
+    ("anchor", "expected_indices"),
+    [
+        (1, (1, 2, 3, 4)),
+        (4, (4, 5, 5, 5)),
+        (5, (5, 5, 5, 5)),
+        (6, (6, 6, 6, 6)),
+        (11, (11, 11, 11, 11)),
+    ],
+)
+def test_descriptors_renders_the_selected_anchor_first(anchor, expected_indices):
+    from test_decoder_player import _bare_player
+
+    player = _bare_player(sr=100)
+    player.started = False
+    player.start = lambda: setattr(player, "started", True)
+    player.stop = lambda: setattr(player, "started", False)
+    controller, decoder, _ = _descriptor_controller(player=player)
+    encoded_frames = []
+
+    def decode(raw_latents):
+        encoded_frames.append(raw_latents[:, 0].copy())
+        metadata = decoder.metadata_for(len(raw_latents))
+        samples = np.repeat(raw_latents[:, 0], metadata.samples_per_latent)
+        audio = np.column_stack((samples, samples))
+        return DecodedAudioWindow(audio=audio, metadata=metadata, decode_time_ms=1.0)
+
+    decoder.decode = decode
+    assert controller.set_descriptor_targets({"spec_centroid": anchor / 16})[0]
+    assert controller.set_window_controls({"content": "held"})[0]
+    assert controller.start()[0]
+    try:
+        _wait_until(lambda: player.started)
+        assert "presentation" not in controller.get_extra_state()
+        assert not controller.set_mode("manual")[0]
+        source_values = np.asarray(expected_indices, dtype=np.float32) / 32 + 0.125
+        np.testing.assert_array_equal(encoded_frames[0], source_values)
+
+        first = np.empty((1, 2), dtype=np.float32)
+        player._callback(first, len(first), None, None)
+        np.testing.assert_allclose(first, source_values[0])
+        assert controller.get_extra_state()["presentation"]["index"] == anchor
+
+        metadata = decoder.metadata_for(4)
+        rest = np.empty((metadata.audio_hop_samples - 1, 2), dtype=np.float32)
+        player._callback(rest, len(rest), None, None)
+        expected_hop = np.repeat(source_values[:metadata.latent_hop], metadata.samples_per_latent)
+        np.testing.assert_allclose(rest, np.repeat(expected_hop[1:, None], 2, axis=1), atol=1e-7, rtol=0)
+        assert player.underruns == 0
+        assert controller.nav.fixed_retrieval_windows == []
+        assert controller.manifold.calls == []
+    finally:
+        controller.stop()
+
+
+def test_descriptors_submits_only_the_latest_pending_targets_and_restarts_at_the_target():
+    controller, decoder, player = _descriptor_controller()
+    assert controller.set_descriptor_targets({"spec_centroid": 1 / 16})[0]
+    decoder.block_once()
+    assert controller.start()[0]
+    try:
+        assert decoder.decode_entered.wait(2)
+        assert controller.set_descriptor_targets({"spec_centroid": 2 / 16})[0]
+        assert controller.set_descriptor_targets({"spec_centroid": 11 / 16})[0]
+        decoder.decode_release.set()
+        _wait_until(lambda: player.started)
+        assert [write["frame_indices"] for write in player.provenance_writes[:2]] == [(1, 2), (11, 11)]
+        assert controller.set_descriptor_targets({"spec_centroid": 10.45 / 16})[0]
+        last_run_writes = len(player.provenance_writes)
+        with player._lock:
+            player.buffers[1] = 0
+        _wait_until(lambda: len(player.provenance_writes) > last_run_writes)
+        assert player.provenance_writes[-1]["frame_indices"] == (11, 11)
+    finally:
+        decoder.decode_release.set()
+        controller.stop()
+
+    assert controller.start()[0]
+    try:
+        _wait_until(lambda: player.started)
+        restarted = next(write for write in player.provenance_writes if write["generation"] == 2)
+        assert restarted["frame_indices"] == (10, 11)
+    finally:
+        controller.stop()
+
+
+def test_descriptor_window_changes_stage_the_same_anchor():
+    controller, decoder, player = _descriptor_controller(window=2)
+    assert controller.set_descriptor_targets({"spec_centroid": 5 / 16})[0]
+    assert controller.start()[0]
+    try:
+        _wait_until(lambda: player.started)
+        assert player.provenance_writes[0]["frame_indices"] == (5,)
+        assert controller.set_decoder_window(8)[0]
+        _wait_until(lambda: player.pending_generation == 2)
+        staged = next(write for write in player.provenance_writes if write["generation"] == 2)
+        assert staged["frame_indices"] == (5,) * decoder.metadata_for(8).latent_hop
+        with player._lock:
+            player.current_generation = 2
+            player.pending_generation = None
+
+        assert controller.set_window_controls({"mode": "adaptive", "minimum": 4, "maximum": 4})[0]
+        _wait_until(lambda: player.pending_generation == 3)
+        adaptive = next(write for write in player.provenance_writes if write["generation"] == 3)
+        assert adaptive["frame_indices"] == (5,) * decoder.metadata_for(4).latent_hop
+    finally:
+        controller.stop()
+
+
+def test_comparable_descriptor_motion_shortens_window_and_axis_change_clears_it(monkeypatch):
+    controller, _, player = _descriptor_controller(window=8)
+    assert controller.set_window_controls({"mode": "adaptive", "minimum": 2, "maximum": 8})[0]
+    player.current_generation = 0
+    now = [0.0]
+    monkeypatch.setattr("stable_audio_wanderer.runtime.decoder_transport.time.monotonic", lambda: now[0])
+    assert controller.set_descriptor_targets({"spec_centroid": 0.0})[0]
+    now[0] = 0.01
+    assert controller.set_descriptor_targets({"spec_centroid": 1.0})[0]
+    assert controller._descriptor_input_motion.motion > 2
+
+    controller._adapt_window()
+
+    assert controller._requested_window == 2
+    assert controller._adaptive.motion == 0
+    now[0] = 0.02
+    assert controller.set_descriptor_targets({"loudness_log_rms": 1.0})[0]
+    assert controller._descriptor_input_motion.motion == 0
 
 
 def test_start_captures_stationary_cursor_before_producer_prebuffer():
