@@ -11,8 +11,12 @@ from stable_audio_wanderer.io.descriptor_corpus import load_descriptor_corpus
 
 def test_legacy_columns_use_names_and_preserve_frame_order():
     data = {
-        "manual_desc_names": np.array(["spec_flatness", "mfcc_01", "spec_centroid"]),
-        "manual_desc_weighted": np.array([[3, 9, 0], [5, 7, -2], [1, 8, 6]]),
+        "manual_desc_names": np.array([
+            "spec_flatness", "mfcc_01", "spec_centroid", "chroma_00", "pitch_log_hz", "pitch_conf"
+        ]),
+        "manual_desc_weighted": np.array([
+            [3, 9, 0, 0.2, 0, -0.1], [5, 7, -2, 0.4, 2, 0.1], [1, 8, 6, 0.6, 3, 0.2]
+        ]),
     }
 
     corpus = load_descriptor_corpus(data, expected_frames=3)
@@ -118,12 +122,18 @@ def test_preprocess_persists_trimmed_measurements_and_serve_reports_scale(monkey
     kept_descriptors = np.concatenate((descriptors[0, keep], descriptors[1]))
     kept_latents = np.concatenate((latents[0, keep], latents[1]))
     corpus_path = Path(result["corpus_path"])
+    scalar_names = [
+        "spec_centroid", "loudness_log_rms", "spec_spread", "spec_flatness", "spec_rolloff",
+        "spec_skew", "spec_kurtosis", "spec_crest", "pitch_log_hz", "pitch_conf",
+    ]
     with np.load(corpus_path, allow_pickle=False) as data:
-        assert data["descriptor_nav_names"].tolist() == [
-            "spec_centroid", "loudness_log_rms", "spec_spread", "spec_flatness", "spec_rolloff"
-        ]
+        assert data["descriptor_nav_names"].tolist() == scalar_names
         columns = [names.index(axis) for axis in data["descriptor_nav_names"]]
         np.testing.assert_array_equal(data["descriptor_nav_values"], kept_descriptors[:, columns])
+        initial_raw_data = {
+            "descriptor_nav_names": data["descriptor_nav_names"][:5],
+            "descriptor_nav_values": data["descriptor_nav_values"][:, :5],
+        }
         np.testing.assert_allclose(data["Z_concat"] * data["Z_std"] + data["Z_mean"], kept_latents, atol=1e-6)
         expected_manual = preprocess.compute_manual_navigation_features(kept_descriptors)
         np.testing.assert_array_equal(data["manual_embed_points"], expected_manual["manual_embed_points"])
@@ -141,13 +151,22 @@ def test_preprocess_persists_trimmed_measurements_and_serve_reports_scale(monkey
         supported_windows=(2,),
     )
     broadcaster = WSBroadcaster()
-    for expected_scale in ("exact", "approximate", None):
+    corpus_versions = (
+        (None, "exact", scalar_names),
+        ({**legacy_data, **initial_raw_data}, "exact", scalar_names[:5]),
+        (legacy_data, "approximate", scalar_names[:-2]),
+        ({key: value for key, value in legacy_data.items() if key != "manual_desc_names"}, None, []),
+    )
+    for archive, expected_scale, expected_axes in corpus_versions:
+        if archive is not None:
+            np.savez_compressed(corpus_path, **archive)
         controller = _setup_perform_phase(str(corpus_path.parent), decoder, {}, broadcaster, 0)
         try:
             state = json.loads(broadcaster._get_state_json())
             assert state["navigation"]["mode"] == "wander"
             assert state["descriptor_corpus"]["scale"] == expected_scale
             assert state["descriptor_corpus"]["available"] == (expected_scale is not None)
+            assert [axis["id"] for axis in state["descriptor_corpus"]["catalog"]] == expected_axes
             if expected_scale is None:
                 assert "no named" in state["descriptor_corpus"]["reason"]
             else:
@@ -156,8 +175,3 @@ def test_preprocess_persists_trimmed_measurements_and_serve_reports_scale(monkey
         finally:
             broadcaster.unbind_nav_decoder()
             controller.close()
-        if expected_scale == "exact":
-            np.savez_compressed(corpus_path, **legacy_data)
-        elif expected_scale == "approximate":
-            legacy_data.pop("manual_desc_names")
-            np.savez_compressed(corpus_path, **legacy_data)

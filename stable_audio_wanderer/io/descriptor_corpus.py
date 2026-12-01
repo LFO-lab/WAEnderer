@@ -13,7 +13,15 @@ DESCRIPTOR_AXES = {
     "spec_spread": "Spectral spread",
     "spec_flatness": "Spectral flatness",
     "spec_rolloff": "Spectral rolloff",
+    "spec_skew": "Spectral skewness",
+    "spec_kurtosis": "Spectral kurtosis",
+    "spec_crest": "Spectral crest factor",
+    "pitch_log_hz": "Pitch (log-Hz)",
+    "pitch_conf": "Pitch confidence estimate",
 }
+
+# Manual multiplies both pitch columns by the squared confidence per frame.
+_RAW_ONLY_AXES = {"pitch_log_hz", "pitch_conf"}
 
 
 @dataclass(frozen=True)
@@ -70,7 +78,7 @@ def load_descriptor_corpus(
     axis_ids = []
     normalized_columns = []
     for axis in DESCRIPTOR_AXES:
-        if axis not in columns_by_name:
+        if axis not in columns_by_name or (not uses_raw and axis in _RAW_ONLY_AXES):
             continue
         column = values[:, columns_by_name[axis]].astype(np.float64)
         if not np.isfinite(column).all():
