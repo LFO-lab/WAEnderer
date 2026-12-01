@@ -4,12 +4,15 @@ import socket
 import threading
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from pythonosc.udp_client import SimpleUDPClient
 
+from stable_audio_wanderer.io.descriptor_corpus import DESCRIPTOR_AXES, DescriptorCorpus
 from stable_audio_wanderer.runtime.osc_input import OscInput
 from stable_audio_wanderer.runtime.ws_server import WSBroadcaster
-from test_onnx_transport import _controller
+from test_onnx_transport import _controller, _descriptor_controller, _wait_until
+from test_ws_server import _bind_descriptor_transport
 
 
 def test_camera_controls_without_audio_controller():
@@ -52,6 +55,67 @@ def test_current_transport_manual_axes_and_wander_reset():
         serial = controller._wander_reset_serial
         osc._dispatch("/wander/reset")
         assert controller._wander_reset_serial == serial + 1
+        assert not osc.get_state()["osc_input"]["error"]
+    finally:
+        osc.close()
+        controller.close()
+
+
+def test_descriptor_udp_faders_follow_active_web_rows_and_update_the_broadcast_state():
+    axes = tuple(DESCRIPTOR_AXES)[:5]
+    values = np.repeat(np.linspace(0, 1, 12, dtype=np.float32)[:, None], 5, axis=1)
+    values.setflags(write=False)
+    corpus = DescriptorCorpus(values=values, axis_ids=axes)
+    controller, _, _ = _descriptor_controller(descriptor_corpus=corpus)
+    osc = OscInput(port=0)
+    broadcaster = WSBroadcaster()
+    _bind_descriptor_transport(broadcaster, controller)
+    binding = json.loads(broadcaster._get_corpus_json())["descriptor_corpus"]["binding_id"]
+
+    class Client:
+        async def send(self, message):
+            assert json.loads(message)["ok"]
+
+    def configure_rows(targets):
+        request = {"type": "descriptor_controls", "binding_id": binding, "sequence": 1,
+                   "axes": [{"id": axis, "target": value} for axis, value in targets.items()]}
+        asyncio.run(broadcaster._handle_message(Client(), json.dumps(request)))
+
+    try:
+        expected = dict(zip(reversed(axes), (0.25, 0.5, 0.75, 0.125, 0.875), strict=True))
+        configure_rows(dict.fromkeys(expected, 0.0))
+        osc.bind(controller)
+        osc.set_enabled(True)
+        client = SimpleUDPClient("127.0.0.1", osc.get_state()["osc_input"]["port"])
+        for slot, target in enumerate(expected.values(), 1):
+            client.send_message(f"/descriptors/fader/{slot}", target)
+        _wait_until(lambda: osc.get_state()["osc_input"]["received"] == 5)
+        state = json.loads(broadcaster._get_state_json())["descriptor_corpus"]
+        assert list(state["targets"].items()) == list(expected.items())
+        assert state["revision"] == 6
+
+        expected.pop(axes[-1])
+        configure_rows(expected)
+        client.send_message("/descriptors/fader/1", 1)
+        client.send_message("/descriptors/fader/5", 0)
+        _wait_until(lambda: osc.get_state()["osc_input"]["received"] == 7)
+        expected[axes[-2]] = 1.0
+        assert list(controller.descriptor_engine.get_targets().items()) == list(expected.items())
+    finally:
+        osc.close()
+        broadcaster.unbind_nav_decoder()
+        controller.close()
+
+
+def test_descriptor_fader_ignores_malformed_values():
+    controller, _, _ = _descriptor_controller()
+    osc = OscInput()
+    try:
+        osc.bind(controller)
+        before = controller.get_extra_state()["descriptor_corpus"]
+        for args in ((), (0.1, 0.2), (float("nan"),), (float("inf"),), (-0.1,), (1.1,), ("0.25",), (True,)):
+            osc._dispatch("/descriptors/fader/1", *args)
+        assert controller.get_extra_state()["descriptor_corpus"] == before
         assert not osc.get_state()["osc_input"]["error"]
     finally:
         osc.close()

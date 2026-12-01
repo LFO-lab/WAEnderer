@@ -1,9 +1,13 @@
 """
 OSC server for real-time control of navigation and decoder output.
 """
+from functools import partial
+
 import numpy as np
 from pythonosc.dispatcher import Dispatcher
 from pythonosc.osc_server import BlockingOSCUDPServer
+
+from .descriptor_navigation import MAX_ACTIVE_AXES
 
 
 def create_dispatcher(
@@ -48,6 +52,9 @@ def create_dispatcher(
             /manual/wander_k value     - Set manual wander neighborhood size (1-64)
             /manual/xyz x y z          - Set manual XYZ controls together (0-1 each)
             /manual/xyzw x y z w       - Set manual XYZW controls together (0-1 each)
+
+        Descriptors controls (Web Perform):
+            /descriptors/fader/1 through /descriptors/fader/5 value (0-1)
 
     Args:
         nav: Navigation engine instance
@@ -357,6 +364,17 @@ def create_dispatcher(
     def on_unmapped(addr, *vals):
         _dbg(f"unmapped {addr} args={list(vals)}")
 
+    def on_descriptor_fader(slot, addr, *vals):
+        if len(vals) != 1 or type(vals[0]) not in (int, float):
+            _dbg(f"{addr} ignored (expected one numeric value)")
+            return
+        value = _as_scalar(vals)
+        if value is None:
+            _dbg(f"{addr} ignored (expected a finite value)")
+            return
+        _, message = manual_controller.set_descriptor_axis(slot, value)
+        _dbg(f"{addr} {value} ({message})")
+
     # Register handlers
     dispatcher.map("/cursor", on_cursor)
 
@@ -386,6 +404,9 @@ def create_dispatcher(
     dispatcher.map("/reorganized/reset", on_reorganized_reset)
 
     dispatcher.map("/decoder/gain", on_decoder_gain)
+    if hasattr(manual_controller, "set_descriptor_axis"):
+        for slot in range(MAX_ACTIVE_AXES):
+            dispatcher.map(f"/descriptors/fader/{slot + 1}", partial(on_descriptor_fader, slot))
     dispatcher.map("/manual/x", on_manual_x)
     dispatcher.map("/manual/y", on_manual_y)
     dispatcher.map("/manual/z", on_manual_z)

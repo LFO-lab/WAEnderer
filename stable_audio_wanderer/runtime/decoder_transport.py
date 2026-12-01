@@ -230,6 +230,18 @@ class DecoderTransportController:
                 self._observe_descriptor_targets(current, reset=current.keys() != previous.keys())
         return True, "descriptor targets updated"
 
+    def set_descriptor_axis(self, slot: int, value: float) -> Tuple[bool, str]:
+        """Update a fader by its current position in the Web controls."""
+        engine = self.descriptor_engine
+        if engine is None:
+            return False, self._descriptor_unavailable_message()
+        with self._lock:
+            targets = engine.get_targets()
+            if not 0 <= slot < len(targets):
+                return False, f"Descriptor fader {slot + 1} is inactive"
+            targets[tuple(targets)[slot]] = value
+            return self.set_descriptor_targets(targets)
+
     def _descriptor_state(self, presentation) -> dict:
         corpus = self.descriptor_corpus
         engine = self.descriptor_engine

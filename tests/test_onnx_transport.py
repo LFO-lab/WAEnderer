@@ -371,14 +371,15 @@ def _controller(*, initial_mode="wander", initial_window=2):
     return controller, decoder, player
 
 
-def _descriptor_controller(*, window=4, player=None):
+def _descriptor_controller(*, window=4, player=None, descriptor_corpus=None):
     decoder = FakeDecoder()
     if player is None:
         player = FakePlayer()
     descriptor_values = np.arange(12, dtype=np.float32) / 16
-    values = np.column_stack((descriptor_values, 1 - descriptor_values))
-    values.setflags(write=False)
-    descriptors = DescriptorCorpus(values=values, axis_ids=("spec_centroid", "loudness_log_rms"))
+    if descriptor_corpus is None:
+        values = np.column_stack((descriptor_values, 1 - descriptor_values))
+        values.setflags(write=False)
+        descriptor_corpus = DescriptorCorpus(values=values, axis_ids=("spec_centroid", "loudness_log_rms"))
     offsets = [0, 6, 7, 12]
     frame_file_ids = np.repeat(np.arange(3), np.diff(offsets))
     latents = np.zeros((12, 256), dtype=np.float32)
@@ -394,8 +395,8 @@ def _descriptor_controller(*, window=4, player=None):
         frame_file_ids=frame_file_ids,
         z_mean=np.full(256, 0.125, dtype=np.float32),
         z_std=np.full(256, 0.5, dtype=np.float32),
-        descriptor_corpus=descriptors,
-        descriptor_engine=DescriptorNavigationEngine(descriptors),
+        descriptor_corpus=descriptor_corpus,
+        descriptor_engine=DescriptorNavigationEngine(descriptor_corpus),
         initial_mode="descriptors",
         initial_window=window,
     )

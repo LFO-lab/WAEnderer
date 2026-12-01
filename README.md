@@ -656,6 +656,21 @@ Backward compatibility:
 /manual/xyzw x y z w   Set all four manual axes at once
 ```
 
+**Descriptors faders** in Web Perform take one OSC number from `0.0` to `1.0`.
+
+```
+/descriptors/fader/1 0.25
+/descriptors/fader/2 0.40
+/descriptors/fader/3 0.50
+/descriptors/fader/4 0.70
+/descriptors/fader/5 0.85
+```
+
+Enable **OSC input**, load a corpus, and select **Descriptors**. The addresses
+follow the order of the active rows in Perform, starting at the top. Unused
+slots ignore incoming values. OSC changes update the blue target in Perform,
+and the orange **Playing** mark continues to follow the rendered frame.
+
 `/cursor` routing note:
 - In `wander`/`reorganized` mode, `/cursor ...` controls latent cursor as before.
 - In `manual` mode, `/cursor ...` is routed to manual controls (`X/Y/Z[/W]`, up to control dim).
