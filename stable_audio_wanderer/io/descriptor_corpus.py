@@ -31,6 +31,10 @@ class DescriptorCorpus:
     scale: str | None = None
     reason: str | None = None
 
+    @property
+    def default_axes(self) -> tuple[str, ...]:
+        return self.axis_ids[:2]
+
     def metadata(self) -> dict:
         return {
             "available": self.values is not None,
@@ -39,7 +43,7 @@ class DescriptorCorpus:
             "catalog": [
                 {"id": axis, "label": DESCRIPTOR_AXES[axis]} for axis in self.axis_ids
             ],
-            "default_axes": list(self.axis_ids[:2]),
+            "default_axes": list(self.default_axes),
         }
 
 
