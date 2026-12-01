@@ -52,7 +52,7 @@ class WSBroadcaster:
         decoder=None,
         fps: float = 30.0,
         on_exit_request: Optional[Callable[[str], None]] = None,
-        message_handler: Optional[Callable[[dict], bool]] = None,
+        message_handler: Optional[Callable[[dict], bool | dict]] = None,
         extra_state_provider: Optional[Callable[[], dict]] = None,
         manual_points_3d: Optional[np.ndarray] = None,
         manual_file_ids: Optional[np.ndarray] = None,
@@ -143,7 +143,7 @@ class WSBroadcaster:
         self,
         nav,
         decoder,
-        message_handler: Optional[Callable[[dict], bool]] = None,
+        message_handler: Optional[Callable[[dict], bool | dict]] = None,
         extra_state_provider: Optional[Callable[[], dict]] = None,
         manual_points_3d: Optional[np.ndarray] = None,
         manual_file_ids: Optional[np.ndarray] = None,
@@ -571,11 +571,14 @@ class WSBroadcaster:
                 manual_file_ids = self._manual_file_ids[indices].tolist()
 
         nav_mode = "wander"
+        descriptor_corpus = None
         if self._extra_state_provider is not None:
             try:
                 extra = self._extra_state_provider()
-                if isinstance(extra, dict) and isinstance(extra.get("navigation_mode"), str):
-                    nav_mode = extra["navigation_mode"]
+                if isinstance(extra, dict):
+                    if isinstance(extra.get("navigation_mode"), str):
+                        nav_mode = extra["navigation_mode"]
+                    descriptor_corpus = extra.get("descriptor_corpus")
             except Exception:
                 pass
 
@@ -588,6 +591,7 @@ class WSBroadcaster:
             "manual_color_values": manual_color_values,
             "manual_file_ids": manual_file_ids,
             "navigation_mode": nav_mode,
+            "descriptor_corpus": descriptor_corpus,
         })
     
     async def _handle_client(self, websocket):
@@ -632,6 +636,20 @@ class WSBroadcaster:
                         await asyncio.to_thread(self._pipeline_message_handler, data)
                     except Exception as e:
                         print(f"[ws] Error in pipeline message handler: {e}")
+                return
+
+            if msg_type == "descriptor_controls":
+                with self._binding_lock:
+                    response = self._message_handler(data) if self._message_handler else None
+                if not isinstance(response, dict):
+                    response = {
+                        "type": "descriptor_controls_ack",
+                        "binding_id": data.get("binding_id"),
+                        "sequence": data.get("sequence"),
+                        "ok": False,
+                        "error": "Load a corpus to use descriptor controls.",
+                    }
+                await websocket.send(json.dumps(response))
                 return
 
             if msg_type in ("transport", "manual_controls"):

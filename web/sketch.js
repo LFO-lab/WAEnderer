@@ -34,6 +34,7 @@ let currentIndex = 0;
 let currentFileId = 0;
 let selectedNavigationMode = 'wander';
 let transportRunning = false;
+let descriptorControls = null;
 let manualNearestIndex = 0;
 let manualNearestDistance = 0;
 let manualFaders = new Array(4).fill(0.5);
@@ -551,16 +552,20 @@ function drawManualCursor3D() {
 
 // WebSocket handling
 function connectWebSocket() {
+    wsConnected = false;
+    descriptorControls?.bind(null);
+    if (descriptorControls) applyNavigationModeUI();
     try {
-        ws = new WebSocket(WS_URL);
+        const connection = new WebSocket(WS_URL);
+        ws = connection;
         
-        ws.onopen = () => {
+        connection.onopen = () => {
+            if (ws !== connection) return;
             oscCameraRevision = 0;
             wsConnected = true;
             updateConnectionStatus(true);
             console.log('WebSocket connected');
             if (typeof eraeSubscribe === 'function') eraeSubscribe();
-            sendTransportSetMode(selectedNavigationMode);
             sendManualControls();
             // Request pipeline state if running via serve.py
             if (typeof requestCorpusList === 'function') {
@@ -568,22 +573,29 @@ function connectWebSocket() {
             }
         };
         
-        ws.onclose = () => {
+        connection.onclose = () => {
+            if (ws !== connection) return;
             wsConnected = false;
+            descriptorControls?.bind(null);
+            applyNavigationModeUI();
             document.getElementById("osc-input-toggle").disabled = true;
             document.getElementById("osc-input-status").textContent = "OSC status unavailable: disconnected";
             if (typeof pipelineDisconnected === 'function') pipelineDisconnected();
             updateConnectionStatus(false);
             console.log('WebSocket disconnected');
             if (typeof eraeDisconnected === 'function') eraeDisconnected();
-            setTimeout(connectWebSocket, 3000);
+            setTimeout(() => {
+                if (ws === connection) connectWebSocket();
+            }, 3000);
         };
         
-        ws.onerror = (error) => {
+        connection.onerror = (error) => {
+            if (ws !== connection) return;
             console.error('WebSocket error:', error);
         };
         
-        ws.onmessage = (event) => {
+        connection.onmessage = (event) => {
+            if (ws !== connection) return;
             try {
                 const data = JSON.parse(event.data);
                 handleMessage(data);
@@ -638,6 +650,15 @@ function applyNavigationCursor(nav, authoritativeTrajectory = false) {
 }
 
 function handleMessage(data) {
+    if (data.type === 'descriptor_controls_ack') {
+        descriptorControls?.acknowledge(data);
+        return;
+    }
+    if (data.type === 'corpus' && descriptorControls?.bind(data.descriptor_corpus)) {
+        manualPosition3D = null;
+        manualTrajectory3D = [];
+        applyNavigationModeUI();
+    }
     if (data.type === 'state' && data.osc_input) {
         const osc = data.osc_input;
         // Apply each OSC update once; subsequent state broadcasts leave local
@@ -699,6 +720,8 @@ function handleMessage(data) {
         const transport = data.transport || {};
         const manual = data.manual || {};
         const hasAudioRenderCursor = nav.clock === 'audio_render';
+        if (data.descriptor_corpus?.binding_id && descriptorControls
+            && data.descriptor_corpus.binding_id !== descriptorControls.bindingId) return;
 
         if (typeof nav.mode === 'string') {
             selectedNavigationMode = nav.mode;
@@ -706,6 +729,7 @@ function handleMessage(data) {
             selectedNavigationMode = transport.selected_mode;
         }
         transportRunning = Boolean(transport.running);
+        descriptorControls?.update(data.descriptor_corpus, nav, transportRunning);
         applyNavigationModeUI();
         updateConnectionStatus(wsConnected);
 
@@ -794,8 +818,11 @@ function handleMessage(data) {
                     windowInput.value = String(manualDecodeWindow);
                 }
             }
-        } else {
+        } else if (selectedNavigationMode !== 'descriptors' || descriptorControls?.played) {
             applyNavigationCursor(nav, hasAudioRenderCursor);
+        } else {
+            manualPosition3D = null;
+            manualTrajectory3D = [];
         }
 
         updateInfoDisplay(data);
@@ -835,9 +862,8 @@ function updateConnectionStatus(connected) {
     if (connected) {
         dot.classList.add('connected');
         const runStatus = transportRunning ? 'Running' : 'Idle';
-        const modeLabel = selectedNavigationMode === 'wander'
-            ? 'Wander'
-            : selectedNavigationMode;
+        const modeLabel = selectedNavigationMode === 'descriptors' ? 'Descriptors'
+            : selectedNavigationMode === 'wander' ? 'Wander' : selectedNavigationMode;
         text.textContent = `Connected (${modeLabel}, ${runStatus})`;
     } else {
         dot.classList.remove('connected');
@@ -847,6 +873,13 @@ function updateConnectionStatus(connected) {
 
 function updateInfoDisplay(data) {
     const nav = data.navigation || {};
+    if (selectedNavigationMode === 'descriptors') {
+        const played = descriptorControls?.played;
+        document.getElementById('info-index').textContent = played?.index ?? '--';
+        document.getElementById('info-velocity').textContent = '--';
+        document.getElementById('info-file').textContent = played ? nav.file_id : '--';
+        return;
+    }
     if (selectedNavigationMode === 'manual') {
         const audibleIndex = nav.clock === 'audio_render'
             ? nav.index
@@ -1058,6 +1091,13 @@ function updateWanderRenderControls(values) {
 
 // UI Control handlers
 function setupControls() {
+    if (typeof DescriptorControls === 'function') {
+        descriptorControls = new DescriptorControls(message => {
+            if (!wsConnected || ws?.readyState !== WebSocket.OPEN) return false;
+            ws.send(JSON.stringify(message));
+            return true;
+        });
+    }
     document.getElementById('osc-input-toggle').addEventListener('change', (event) => {
         if (!wsConnected || !ws || ws.readyState !== WebSocket.OPEN) return;
         event.target.disabled = true;
@@ -1066,6 +1106,7 @@ function setupControls() {
     const modeWanderBtn = document.getElementById('mode-wander');
     const modeReorganizedBtn = document.getElementById('mode-reorganized');
     const modeManualBtn = document.getElementById('mode-manual');
+    const modeDescriptorsBtn = document.getElementById('mode-descriptors');
 
     modeWanderBtn.addEventListener('click', () => {
         if (transportRunning) return;
@@ -1086,6 +1127,13 @@ function setupControls() {
         selectedNavigationMode = 'manual';
         applyNavigationModeUI();
         sendTransportSetMode('manual');
+    });
+
+    modeDescriptorsBtn.addEventListener('click', () => {
+        if (transportRunning || !descriptorControls?.available) return;
+        selectedNavigationMode = 'descriptors';
+        applyNavigationModeUI();
+        sendTransportSetMode('descriptors');
     });
 
     document.getElementById('btn-decode-toggle').addEventListener('click', () => {
@@ -1433,23 +1481,29 @@ function applyNavigationModeUI() {
     const modeWanderBtn = document.getElementById('mode-wander');
     const modeReorganizedBtn = document.getElementById('mode-reorganized');
     const modeManualBtn = document.getElementById('mode-manual');
+    const modeDescriptorsBtn = document.getElementById('mode-descriptors');
     const wanderPanel = document.getElementById('wander-panel');
     const reorganizedPanel = document.getElementById('reorganized-panel');
     const manualPanel = document.getElementById('manual-panel');
+    const descriptorsPanel = document.getElementById('descriptors-panel');
 
     const isWander = selectedNavigationMode === 'wander';
     const isReorganized = selectedNavigationMode === 'reorganized';
     const isManual = selectedNavigationMode === 'manual';
+    const isDescriptors = selectedNavigationMode === 'descriptors' && Boolean(descriptorControls?.available);
     const useShared3DView = currentModeUsesShared3DView();
 
     modeWanderBtn.classList.toggle('active', isWander);
     modeReorganizedBtn.classList.toggle('active', isReorganized);
     modeManualBtn.classList.toggle('active', isManual);
+    modeDescriptorsBtn.classList.toggle('active', isDescriptors);
+    modeDescriptorsBtn.setAttribute('aria-pressed', String(isDescriptors));
 
     shared3DPanel.classList.toggle('panel-hidden', !useShared3DView);
     wanderPanel.classList.toggle('panel-hidden', !isWander);
     reorganizedPanel.classList.toggle('panel-hidden', !isReorganized);
     manualPanel.classList.toggle('panel-hidden', !isManual);
+    descriptorsPanel.classList.toggle('panel-hidden', !isDescriptors);
 
     if (!useShared3DView) {
         manualPickDragging = false;
@@ -1459,6 +1513,13 @@ function applyNavigationModeUI() {
     modeWanderBtn.disabled = transportRunning;
     modeReorganizedBtn.disabled = transportRunning;
     modeManualBtn.disabled = transportRunning;
+    modeDescriptorsBtn.disabled = transportRunning || !descriptorControls?.available;
+    modeDescriptorsBtn.title = descriptorControls?.available
+        ? (transportRunning ? 'Stop decoding to change navigation mode.' : '')
+        : (descriptorControls?.unavailableReason ?? 'Load a corpus to use descriptor controls.');
+    const unavailable = document.getElementById('descriptor-unavailable');
+    unavailable.hidden = !descriptorControls?.bindingId || descriptorControls.available;
+    unavailable.textContent = unavailable.hidden ? '' : descriptorControls.unavailableReason;
     updateDecodeToggle();
 }
 
@@ -1533,6 +1594,7 @@ function sendTransportSetMode(mode) {
             type: 'transport',
             action: 'set_mode',
             mode,
+            ...(mode === 'descriptors' ? { binding_id: descriptorControls?.bindingId } : {}),
         }));
     }
 }
@@ -1606,7 +1668,7 @@ function sendExit() {
 
 // Handle mouse clicks on canvas
 function mousePressed() {
-    if (!currentModeUsesShared3DView()) {
+    if (!currentModeUsesShared3DView() || selectedNavigationMode === 'descriptors') {
         return;
     }
     if (mouseX < 0 || mouseX > width || mouseY < 0 || mouseY > height) {
@@ -1622,7 +1684,7 @@ function mousePressed() {
 }
 
 function mouseDragged() {
-    if (!manualPickDragging || !currentModeUsesShared3DView()) {
+    if (!manualPickDragging || !currentModeUsesShared3DView() || selectedNavigationMode === 'descriptors') {
         return;
     }
     if (mouseX < 0 || mouseX > width || mouseY < 0 || mouseY > height) {

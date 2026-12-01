@@ -48,6 +48,110 @@ def test_unbind_removes_old_corpus_and_control_references():
     assert "old" not in json.loads(broadcaster._get_state_json())
 
 
+def _bind_descriptor_transport(broadcaster, controller):
+    nav = FakeNav(_make_nav_state())
+    nav.N = len(controller.Z_concat)
+    nav._file_ids = controller.frame_file_ids
+    points = np.repeat(np.linspace(0, 1, nav.N, dtype=np.float32)[:, None], 3, axis=1)
+    broadcaster.bind_nav_decoder(
+        nav, controller.decoder,
+        message_handler=controller.handle_ws_message,
+        extra_state_provider=controller.get_extra_state,
+        manual_points_3d=points,
+        manual_file_ids=nav._file_ids,
+    )
+
+
+def test_descriptor_controls_acknowledge_atomically_and_reject_previous_bindings():
+    from test_onnx_transport import _descriptor_controller
+
+    broadcaster = WSBroadcaster()
+    controller, _, _ = _descriptor_controller()
+    _bind_descriptor_transport(broadcaster, controller)
+    original = json.loads(broadcaster._get_corpus_json())["descriptor_corpus"]
+    received = []
+
+    class Client:
+        async def send(self, message):
+            received.append(json.loads(message))
+
+    def send(binding_id, sequence, axes):
+        message = {"type": "descriptor_controls", "binding_id": binding_id, "sequence": sequence, "axes": axes}
+        asyncio.run(broadcaster._handle_message(Client(), json.dumps(message)))
+        return received.pop()
+
+    binding_id = original["binding_id"]
+    axes = [{"id": "spec_centroid", "target": 0.25}, {"id": "loudness_log_rms", "target": 0.5}]
+    ack = send(binding_id, 1, axes)
+    assert ack == {
+        "type": "descriptor_controls_ack", "binding_id": binding_id, "sequence": 1, "ok": True,
+        "error": None, "targets": {"spec_centroid": 0.25, "loudness_log_rms": 0.5}, "revision": 1,
+    }
+    for invalid in ([], axes * 3, [axes[0], axes[0]], [axes[0], {**axes[1], "target": float("nan")}],
+                    [{"id": "mfcc_01", "target": 0.4}]):
+        assert send(binding_id, 2, invalid)["ok"] is False
+        assert controller.descriptor_engine.get_targets() == ack["targets"]
+
+    reconnect = json.loads(broadcaster._get_corpus_json())["descriptor_corpus"]
+    assert reconnect["binding_id"] == binding_id
+    assert reconnect["revision"] == ack["revision"]
+    assert reconnect["targets"] == ack["targets"]
+
+    broadcaster.unbind_nav_decoder()
+    assert send(binding_id, 3, axes)["ok"] is False
+    replacement, _, _ = _descriptor_controller()
+    _bind_descriptor_transport(broadcaster, replacement)
+    rebound = json.loads(broadcaster._get_corpus_json())["descriptor_corpus"]
+    assert rebound["binding_id"] != binding_id
+    assert rebound["targets"] == original["targets"]
+    assert "previous corpus" in send(binding_id, 4, axes)["error"]
+    assert replacement.descriptor_engine.get_targets() == original["targets"]
+    assert replacement.set_mode("wander")[0]
+    mode_command = {"type": "transport", "action": "set_mode", "mode": "Descriptors"}
+    asyncio.run(broadcaster._handle_message(Client(), json.dumps({**mode_command, "binding_id": binding_id})))
+    assert replacement.selected_mode == "wander"
+    asyncio.run(broadcaster._handle_message(
+        Client(), json.dumps({**mode_command, "binding_id": rebound["binding_id"]})
+    ))
+    assert replacement.selected_mode == "descriptors"
+
+
+def test_descriptor_readouts_share_the_render_cursor_and_hide_before_playback_and_after_stop():
+    from test_decoder_player import _bare_player
+    from test_onnx_transport import _descriptor_controller, _wait_until
+
+    player = _bare_player(sr=100)
+    player.started = False
+    player.start = lambda: setattr(player, "started", True)
+    player.stop = lambda: setattr(player, "started", False)
+    controller, _, _ = _descriptor_controller(player=player)
+    broadcaster = WSBroadcaster()
+    _bind_descriptor_transport(broadcaster, controller)
+    assert controller.set_descriptor_targets({"spec_centroid": 4 / 16})[0]
+    # A restart may retain the last cursor from the preceding transport generation.
+    player.capture_presentation_hold(9, generation=0)
+    assert controller.start()[0]
+    try:
+        _wait_until(lambda: player.started)
+        prebuffered = json.loads(broadcaster._get_state_json())
+        assert prebuffered["descriptor_corpus"]["played"] is None
+        for count, index in ((1, 4), (8, 5)):
+            player._callback(np.empty((count, 2), dtype=np.float32), count, None, None)
+            state = json.loads(broadcaster._get_state_json())
+            navigation = state["navigation"]
+            descriptors = state["descriptor_corpus"]
+            assert navigation["clock"] == "audio_render"
+            assert navigation["index"] == descriptors["played"]["index"] == index
+            assert navigation["position_3d"] == pytest.approx([index / 11] * 3)
+            assert descriptors["targets"] == {"spec_centroid": 4 / 16}
+            assert descriptors["played"]["values"] == {
+                "spec_centroid": index / 16, "loudness_log_rms": 1 - index / 16,
+            }
+    finally:
+        controller.stop()
+    assert json.loads(broadcaster._get_state_json())["descriptor_corpus"]["played"] is None
+
+
 class FakeNav:
     def __init__(self, state):
         self.ZZ = np.asarray(

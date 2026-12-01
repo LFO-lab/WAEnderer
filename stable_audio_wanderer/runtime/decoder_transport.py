@@ -16,11 +16,12 @@ import copy
 import threading
 import time
 from typing import Optional, Tuple
+from uuid import uuid4
 
 import numpy as np
 
 from .decoder_player import DecoderPlayer, GENERATION_TRANSITION_SAMPLES
-from .descriptor_navigation import DescriptorNavigationEngine
+from .descriptor_navigation import MAX_ACTIVE_AXES, DescriptorNavigationEngine
 from .manual_windows import build_file_bounded_latent_window
 from .overlap_add import StreamingFullOverlapAdd
 from .wander_windows import WanderWindowPlanner
@@ -90,6 +91,8 @@ class DecoderTransportController:
         self.manual = manual_engine
         self.descriptor_corpus = descriptor_corpus
         self.descriptor_engine = descriptor_engine
+        self._descriptor_binding_id = uuid4().hex if descriptor_corpus is not None else None
+        self._descriptor_revision = 0
         self.manifold = manifold
         self.decoder = player
         self.latent_decoder = latent_decoder
@@ -221,9 +224,65 @@ class DecoderTransportController:
             except ValueError as exc:
                 return False, str(exc)
             current = engine.get_targets()
+            if tuple(current.items()) != tuple(previous.items()):
+                self._descriptor_revision += 1
             if current != previous:
                 self._observe_descriptor_targets(current, reset=current.keys() != previous.keys())
         return True, "descriptor targets updated"
+
+    def _descriptor_state(self, presentation) -> dict:
+        corpus = self.descriptor_corpus
+        engine = self.descriptor_engine
+        state = corpus.metadata()
+        state.update(binding_id=self._descriptor_binding_id, max_active_axes=MAX_ACTIVE_AXES, played=None)
+        if engine is None:
+            state.update(available=False, reason=corpus.reason or self._descriptor_unavailable_message())
+            return state
+        for axis in state["catalog"]:
+            axis["default_target"] = engine.default_target(axis["id"])
+        with self._lock:
+            state.update(targets=engine.get_targets(), revision=self._descriptor_revision)
+            if self._running.is_set() and self._active_mode == "descriptors" and isinstance(presentation, dict):
+                index = presentation.get("index")
+                generation = presentation.get("generation")
+                if (isinstance(index, int) and 0 <= index < len(corpus.values)
+                        and isinstance(generation, int) and generation >= self._hard_generation):
+                    state["played"] = {
+                        "index": index,
+                        "values": dict(zip(corpus.axis_ids, corpus.values[index].tolist(), strict=True)),
+                    }
+        return state
+
+    def _handle_descriptor_controls(self, data: dict) -> dict:
+        binding_id, sequence = data.get("binding_id"), data.get("sequence")
+        response = {
+            "type": "descriptor_controls_ack", "binding_id": binding_id, "sequence": sequence, "ok": False,
+        }
+        if binding_id is None or binding_id != self._descriptor_binding_id:
+            return {**response, "error": "Descriptor controls refer to a previous corpus."}
+        engine = self.descriptor_engine
+        if engine is None:
+            return {**response, "error": self._descriptor_unavailable_message()}
+
+        axes = data.get("axes")
+        if not isinstance(axes, list) or not 1 <= len(axes) <= MAX_ACTIVE_AXES:
+            return {**response, "error": f"Select one to {MAX_ACTIVE_AXES} descriptor axes."}
+        targets = {}
+        for axis in axes:
+            axis_id = axis.get("id") if isinstance(axis, dict) else None
+            if not isinstance(axis_id, str) or axis_id in targets:
+                return {**response, "error": "Descriptor axes must have unique identifiers."}
+            targets[axis_id] = axis.get("target")
+
+        with self._lock:
+            ok, message = self.set_descriptor_targets(targets)
+            return {
+                **response,
+                "ok": ok,
+                "error": None if ok else message,
+                "targets": engine.get_targets(),
+                "revision": self._descriptor_revision,
+            }
 
     def set_manual_faders(self, faders) -> Tuple[bool, str]:
         try:
@@ -1001,19 +1060,25 @@ class DecoderTransportController:
             },
             "decoder": self._decoder_state(),
         }
-        if self.descriptor_corpus is not None:
-            state["descriptor_corpus"] = self.descriptor_corpus.metadata()
         presentation = self.decoder.get_presentation_state()
         if isinstance(presentation, dict):
             state["presentation"] = dict(presentation)
+        if self.descriptor_corpus is not None:
+            state["descriptor_corpus"] = self._descriptor_state(presentation)
         return state
 
-    def handle_ws_message(self, data: dict) -> bool:
+    def handle_ws_message(self, data: dict) -> bool | dict:
         msg_type = data.get("type", "")
+        if msg_type == "descriptor_controls":
+            return self._handle_descriptor_controls(data)
         if msg_type == "transport":
             action = data.get("action", "")
             if action == "set_mode":
-                ok, message = self.set_mode(data.get("mode", ""))
+                mode = data.get("mode", "")
+                if str(mode).strip().lower() == "descriptors" and data.get("binding_id") != self._descriptor_binding_id:
+                    ok, message = False, "Descriptor mode selection refers to a previous corpus."
+                else:
+                    ok, message = self.set_mode(mode)
             elif action == "start":
                 ok, message = self.start()
             elif action == "stop":

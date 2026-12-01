@@ -49,7 +49,7 @@
 
         .model-attribution {
             color: #9ca3af;
-            font-size: 10px;
+            font-size: 12px;
             line-height: 1.45;
             margin-bottom: 20px;
         }
@@ -75,9 +75,9 @@
         }
         
         h3 {
-            font-size: 11px;
+            font-size: 12px;
             font-weight: 500;
-            color: #666;
+            color: #a4a4b4;
             margin: 12px 0 8px;
         }
         
@@ -180,9 +180,9 @@
         }
         
         .info-label {
-            font-size: 9px;
+            font-size: 11px;
             text-transform: uppercase;
-            color: #666;
+            color: #a4a4b4;
             margin-bottom: 2px;
         }
         
@@ -204,7 +204,7 @@
             background: #4a9eff;
             border: none;
             border-radius: 6px;
-            color: #fff;
+            color: #111923;
             cursor: pointer;
             transition: background 0.2s;
             margin-top: 8px;
@@ -220,7 +220,11 @@
         .mode-tab.active {
             background: #4a9eff;
             border-color: #4a9eff;
-            color: #fff;
+            color: #111923;
+        }
+
+        .mode-tab:not(.active):hover {
+            background: #2a2a3a;
         }
 
         .mode-tab:disabled {
@@ -228,11 +232,96 @@
             cursor: not-allowed;
         }
 
+        .mode-tab.active:disabled {
+            opacity: 1;
+        }
+
         .mode-tabs {
             display: grid;
-            grid-template-columns: 1fr 1fr 1fr;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 8px;
             margin-bottom: 10px;
+        }
+
+        .descriptor-axis {
+            padding: 10px 0;
+            border-bottom: 1px solid #2a2a3a;
+        }
+
+        .descriptor-axis-heading {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            gap: 8px;
+        }
+
+        .descriptor-axis-heading button {
+            margin: 0;
+        }
+
+        .descriptor-slider {
+            position: relative;
+            display: grid;
+            align-items: center;
+            min-height: 28px;
+        }
+
+        .descriptor-slider::before {
+            content: '';
+            position: absolute;
+            inset-inline: 0;
+            top: 50%;
+            height: 4px;
+            transform: translateY(-50%);
+            background: #2a2a3a;
+            border-radius: 2px;
+            pointer-events: none;
+        }
+
+        .descriptor-slider input[type="range"] {
+            position: relative;
+            height: 28px;
+            background: transparent;
+        }
+
+        .descriptor-slider input[type="range"]:focus-visible {
+            outline: 2px solid #9ec9ff;
+            outline-offset: 1px;
+        }
+
+        .descriptor-playback-track {
+            position: absolute;
+            inset: 0 6px;
+            pointer-events: none;
+        }
+
+        .descriptor-playback-marker {
+            position: absolute;
+            top: calc(50% + 6px);
+            width: 2px;
+            height: 7px;
+            transform: translateX(-50%);
+            border-radius: 1px;
+            background: #ffab75;
+        }
+
+        .descriptor-values {
+            display: flex;
+            justify-content: space-between;
+            gap: 8px;
+            color: #9ec9ff;
+            font-size: 12px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .descriptor-played-value,
+        #descriptor-scale-note {
+            color: #ffab75;
+        }
+
+        #descriptor-controls-error {
+            color: #ff9c99;
+            font-size: 12px;
+            overflow-wrap: anywhere;
         }
 
         button:hover {
@@ -248,6 +337,7 @@
         
         button.secondary {
             background: #2a2a3a;
+            color: #e0e0e0;
         }
         
         button.secondary:hover {
@@ -256,10 +346,11 @@
 
         button.danger {
             background: #b43f3f;
+            color: #fff;
         }
 
         button.danger:hover {
-            background: #cf5050;
+            background: #bd4545;
         }
         
         .control-row {
@@ -296,7 +387,7 @@
         .camera-btn.active {
             background: #4a9eff;
             border-color: #4a9eff;
-            color: #ffffff;
+            color: #111923;
         }
 
         .camera-btn.active:hover {
@@ -325,7 +416,7 @@
             font-weight: 600;
             text-transform: uppercase;
             letter-spacing: 0.5px;
-            color: #666;
+            color: #a4a4b4;
             background: #1a1a24;
             border-right: 1px solid #2a2a3a;
             transition: all 0.3s;
@@ -344,7 +435,7 @@
 
         .phase-step.selected {
             background: #4a9eff;
-            color: #fff;
+            color: #111923;
         }
 
         .phase-step.running::after {
@@ -357,16 +448,10 @@
             height: 5px;
             background: #4aff6a;
             border-radius: 50%;
-            animation: phase-pulse 1.5s ease-in-out infinite;
         }
 
         .phase-step.selected.running::after {
-            background: #fff;
-        }
-
-        @keyframes phase-pulse {
-            0%, 100% { opacity: 1; }
-            50% { opacity: 0.3; }
+            background: #111923;
         }
 
         /* Pipeline panels */
@@ -409,7 +494,7 @@
 
         .file-list-table {
             width: 100%;
-            font-size: 11px;
+            font-size: 12px;
             border-collapse: collapse;
             margin-bottom: 8px;
             max-height: 150px;
@@ -442,18 +527,17 @@
             height: 100%;
             background: #4a9eff;
             border-radius: 3px;
-            transition: width 0.3s;
             width: 0%;
         }
 
         .progress-text {
-            font-size: 11px;
+            font-size: 12px;
             color: #888;
             margin-bottom: 4px;
         }
 
         .stats-text {
-            font-size: 11px;
+            font-size: 12px;
             color: #aaa;
             background: #1a1a24;
             padding: 6px 8px;
@@ -476,7 +560,7 @@
             font-size: 8px;
             margin-right: 6px;
             transition: transform 0.2s;
-            color: #666;
+            color: #a4a4b4;
         }
 
         .collapsible-header.open::before {
@@ -556,6 +640,18 @@
         }
         #perform-decoder-unavailable { padding-left: 16px; }
         #perform-decoder-unavailable li { margin-bottom: 8px; overflow-wrap: anywhere; }
+
+        @media (max-width: 620px) {
+            #container { flex-direction: column; }
+            #canvas-container { flex: 0 0 min(32vh, 240px); }
+            #controls {
+                flex: 1;
+                min-height: 0;
+                width: 100%;
+                border-left: 0;
+                border-top: 1px solid #2a2a3a;
+            }
+        }
     </style>
 </head>
 <body>
@@ -806,7 +902,7 @@
                         </select>
                         <button id="perform-download-same-s" type="button" hidden>Download SAME-S weights</button>
                     <p id="perform-native-weights-status" role="status"></p>
-                    <button id="perform-decoder-refresh" type="button" class="secondary" style="width:auto;flex:0 0 auto;padding:4px 6px;font-size:10px" title="Refresh availability" aria-label="Refresh decoder availability">↻</button>
+                    <button id="perform-decoder-refresh" type="button" class="secondary" style="width:auto;flex:0 0 auto;padding:4px 6px" title="Refresh availability" aria-label="Refresh decoder availability">↻</button>
                     </div>
                     <details class="stats-text">
                         <summary>Decoder diagnostics</summary>
@@ -938,7 +1034,11 @@
                 <button id="mode-wander" class="mode-tab active" type="button">Wander</button>
                 <button id="mode-reorganized" class="mode-tab" type="button">Reorganized</button>
                 <button id="mode-manual" class="mode-tab" type="button">Manual</button>
+                <button id="mode-descriptors" class="mode-tab" type="button" aria-pressed="false"
+                        aria-describedby="descriptor-unavailable"
+                        title="Load a corpus to use descriptor controls." disabled>Descriptors</button>
             </div>
+            <p id="descriptor-unavailable" class="stats-text" hidden></p>
 
             <div id="wander-panel">
                 <h2>Wander</h2>
@@ -1188,6 +1288,31 @@
                 </div>
             </div>
 
+            <div id="descriptors-panel" class="panel-hidden" aria-label="Descriptor controls">
+                <p id="descriptor-scale-note" class="stats-text" hidden>Approximate scale from archived measurements</p>
+                <div id="descriptor-axes"></div>
+                <button id="descriptor-add" class="secondary" type="button" disabled>Add axis</button>
+                <p id="descriptor-controls-error" role="status" hidden></p>
+            </div>
+            <template id="descriptor-axis-template">
+                <div class="descriptor-axis">
+                    <div class="descriptor-axis-heading">
+                        <select class="descriptor-axis-choice"></select>
+                        <button class="secondary descriptor-remove" type="button">Remove</button>
+                    </div>
+                    <div class="descriptor-slider">
+                        <input type="range" min="0" max="1" step="0.01">
+                        <span class="descriptor-playback-track" aria-hidden="true">
+                            <span class="descriptor-playback-marker" hidden></span>
+                        </span>
+                    </div>
+                    <div class="descriptor-values">
+                        <span>Target <span class="descriptor-target-value"></span></span>
+                        <span class="descriptor-played-value" hidden>Playing <span></span></span>
+                    </div>
+                </div>
+            </template>
+
             <h2>Decoder</h2>
 
             <div class="info-grid" id="decoder-runtime-state">
@@ -1248,7 +1373,8 @@
     
     <script src="pipeline.js?v=multi-vae-phase4-final"></script>
     <script src="erae_math.js"></script>
-    <script src="sketch.js?v=multi-vae-phase4-final"></script>
+    <script src="descriptor_controls.js"></script>
+    <script src="sketch.js?v=descriptors-controls"></script>
     <script src="erae_visual.js"></script>
 </body>
 </html>

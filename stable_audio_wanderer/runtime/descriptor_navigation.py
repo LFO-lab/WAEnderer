@@ -32,9 +32,7 @@ class DescriptorNavigationEngine:
         self._columns_by_axis = {axis: index for index, axis in enumerate(corpus.axis_ids)}
         self._medians = np.median(self._values, axis=0)
         self._controls_lock = Lock()
-        self._targets = {
-            axis: float(self._medians[self._columns_by_axis[axis]]) for axis in corpus.default_axes
-        }
+        self._targets = {axis: self.default_target(axis) for axis in corpus.default_axes}
         self._continuity_revision = 0
 
         self._prepared_axes: tuple[str, ...] = ()
@@ -46,6 +44,9 @@ class DescriptorNavigationEngine:
     def get_targets(self) -> dict[str, float]:
         with self._controls_lock:
             return self._targets.copy()
+
+    def default_target(self, axis: str) -> float:
+        return float(self._medians[self._columns_by_axis[axis]])
 
     def _validate_axes(self, axes: Sequence[str]) -> None:
         if not 1 <= len(axes) <= MAX_ACTIVE_AXES:
