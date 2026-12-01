@@ -515,6 +515,17 @@ class TransportController:
             return False, str(exc)
         return True, f"manual wander params updated (k={k}, speed={speed})"
 
+    def set_manual_distribution(self, enabled: bool) -> Tuple[bool, str]:
+        with self._lock:
+            try:
+                changed = self.manual.set_uniform_slice_distribution(enabled)
+            except ValueError as exc:
+                return False, str(exc)
+            running_manual = self._running.is_set() and self._active_mode == "manual"
+        if changed and running_manual:
+            self._drop_pending_latents()
+        return True, "manual slice distribution updated"
+
     def set_manual_window_size(self, window_size) -> Tuple[bool, str]:
         try:
             requested = int(window_size)
@@ -1031,6 +1042,7 @@ class TransportController:
     def get_extra_state(self) -> dict:
         with self._lock:
             selected_mode = self.selected_mode
+            faders = self._manual_live_faders.tolist()
             manual_decode_window = int(self._manual_window_size)
             manual_decode_window_active = int(self._manual_window_runtime_size)
             manual_buffer_ratio = float(self._manual_buffer_ratio)
@@ -1047,17 +1059,6 @@ class TransportController:
         )
         manual_engine_state = self.manual.get_state()
         with self._stats_lock:
-            # Ensure all values are JSON-serializable
-            faders = manual_engine_state.get(
-                "faders", [0.5] * int(self.manual.control_dim)
-            )
-            if hasattr(faders, "tolist"):
-                faders = faders.tolist()
-            elif not isinstance(faders, list):
-                faders = [float(f) for f in faders]
-
-            # Convert all fader values to float to ensure JSON serialization
-            faders_float = [float(f) for f in faders]
             position = manual_engine_state.get("position")
             if hasattr(position, "tolist"):
                 position = position.tolist()
@@ -1072,7 +1073,8 @@ class TransportController:
                         int(np.clip(self._manual_last_index, 0, self.frame_file_ids.shape[0] - 1))
                     ]
                 ),
-                "faders": faders_float,
+                "faders": faders,
+                "uniform_slice_distribution": manual_engine_state["uniform_slice_distribution"],
                 "control_dim": int(manual_engine_state.get("control_dim", 3)),
                 "position": position,
                 "decode_window": manual_decode_window,
@@ -1140,6 +1142,21 @@ class TransportController:
             ok, msg = self.set_manual_faders(faders)
             if not ok:
                 print(f"[ws] manual_controls error: {msg}")
+            return True
+
+        if msg_type == "manual_distribution":
+            ok, msg = self.set_manual_distribution(data.get("enabled"))
+            if not ok:
+                print(f"[ws] manual_distribution error: {msg}")
+            return True
+
+        if msg_type == "manual_point":
+            try:
+                faders = self.manual.uniform_faders_for_point(data.get("index"))
+            except ValueError as exc:
+                print(f"[ws] manual_point error: {exc}")
+                return True
+            self.set_manual_faders(faders)
             return True
 
         if msg_type == "manual_wander":

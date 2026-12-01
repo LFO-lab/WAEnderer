@@ -998,6 +998,37 @@ def test_content_change_stages_manual_audio_but_does_not_change_navigation():
     controller._running.clear()
 
 
+def test_manual_distribution_stages_new_audio_with_the_same_faders():
+    from stable_audio_wanderer.runtime.manual_player import ManualNavigationEngine
+
+    controller, _, player = _controller(initial_mode="manual")
+    positions = np.linspace(0, 1, len(controller.Z_concat), dtype=np.float32)
+    points = np.column_stack((positions**4, positions**3, positions**2))
+    p01, p99 = np.percentile(points, [1, 99], axis=0)
+    controller.manual = ManualNavigationEngine(points, p01, p99)
+    faders = [0.5, 0.5, 0.5]
+    controller.handle_ws_message({"type": "manual_controls", "faders": faders})
+    linear_anchor = controller._manual_request(0, 2).frame_indices[0]
+    controller._running.set()
+    try:
+        assert not controller.set_manual_distribution("true")[0]
+        assert controller.handle_ws_message({"type": "manual_distribution", "enabled": True})
+        manual_state = controller.get_extra_state()["manual"]
+        assert manual_state["faders"] == faders
+        assert manual_state["uniform_slice_distribution"] is True
+        assert player.requested_generation == 1
+        assert controller._manual_request(1, 2).frame_indices[0] != linear_anchor
+        assert controller.set_manual_distribution(True)[0]
+        assert player.requested_generation == 1
+
+        assert controller.handle_ws_message({"type": "manual_point", "index": 3})
+        assert controller._manual_request(1, 2).frame_indices[0] == 3
+        assert controller.set_manual_distribution(False)[0]
+        assert player.requested_generation == 2
+    finally:
+        controller._running.clear()
+
+
 def test_long_candidate_decode_keeps_rendering_and_latest_target_eventually_plays():
     from test_decoder_player import _bare_player
     controller, decoder, _ = _controller()

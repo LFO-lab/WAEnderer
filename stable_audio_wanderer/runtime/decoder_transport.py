@@ -338,6 +338,19 @@ class DecoderTransportController:
             return False, str(exc)
         return True, "manual wander parameters updated"
 
+    def set_manual_distribution(self, enabled: bool) -> Tuple[bool, str]:
+        with self._lock:
+            try:
+                changed = self.manual.set_uniform_slice_distribution(enabled)
+            except ValueError as exc:
+                return False, str(exc)
+            if changed and self._running.is_set() and self._active_mode == "manual":
+                self._generation_counter += 1
+                generation = self._requested_generation = self._generation_counter
+                self._generation_windows[generation] = self._requested_window
+                self._announce_generation(generation)
+        return True, "manual slice distribution updated"
+
     def set_decoder_window(self, size, *, adaptive=False) -> Tuple[bool, str]:
         try:
             window = int(size)
@@ -1123,6 +1136,16 @@ class DecoderTransportController:
             return True
         if msg_type == "manual_controls":
             self.set_manual_faders(data.get("faders", []))
+            return True
+        if msg_type == "manual_distribution":
+            self.set_manual_distribution(data.get("enabled"))
+            return True
+        if msg_type == "manual_point":
+            try:
+                faders = self.manual.uniform_faders_for_point(data.get("index"))
+            except ValueError:
+                return True
+            self.set_manual_faders(faders)
             return True
         if msg_type == "manual_wander":
             self.set_manual_wander_params(k=data.get("k"), speed=data.get("speed"))

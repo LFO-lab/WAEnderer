@@ -629,6 +629,15 @@ class WSBroadcaster:
                     self.visual_select(data.get('visual_session'), data.get('visual_corpus'), data.get('index'))
                 return
 
+            if msg_type == "manual_point":
+                if "visual_session" in data or "visual_corpus" in data:
+                    if (data.get("visual_session"), data.get("visual_corpus")) != self.visual.identity:
+                        return
+                with self._binding_lock:
+                    if self._message_handler is not None:
+                        self._message_handler(data)
+                return
+
             # Route pipeline_* messages to the pipeline handler
             if msg_type.startswith("pipeline_"):
                 if self._pipeline_message_handler is not None:

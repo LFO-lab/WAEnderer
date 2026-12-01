@@ -326,6 +326,17 @@ function applyManualPointSelection(pointIdx) {
         return;
     }
 
+    if (document.getElementById('manual-distribution')?.checked) {
+        if (ws && wsConnected) {
+            ws.send(JSON.stringify({
+                type: 'manual_point',
+                index: manualCorpusIndices[pointIdx] ?? pointIdx,
+                ...(typeof eraeSelectionIdentity === 'function' ? eraeSelectionIdentity() : {}),
+            }));
+        }
+        return;
+    }
+
     const selected = manualCorpusPoints3D[pointIdx];
     const nextFaders = new Array(manualControlDim).fill(0.5);
     for (let i = 0; i < Math.min(3, manualControlDim); i++) {
@@ -576,6 +587,7 @@ function connectWebSocket() {
         connection.onclose = () => {
             if (ws !== connection) return;
             wsConnected = false;
+            syncManualDistribution();
             descriptorControls?.bind(null);
             applyNavigationModeUI();
             document.getElementById("osc-input-toggle").disabled = true;
@@ -697,6 +709,7 @@ function handleMessage(data) {
     }
 
     if (data.type === 'corpus') {
+        syncManualDistribution();
         manualCorpusPoints3D = data.manual_positions_3d || [];
         manualCorpusColorValues = data.manual_color_values || [];
         manualCorpusFileIds = data.manual_file_ids || data.file_ids || [];
@@ -722,6 +735,7 @@ function handleMessage(data) {
         const hasAudioRenderCursor = nav.clock === 'audio_render';
         if (data.descriptor_corpus?.binding_id && descriptorControls
             && data.descriptor_corpus.binding_id !== descriptorControls.bindingId) return;
+        syncManualDistribution(manual.uniform_slice_distribution);
 
         if (typeof nav.mode === 'string') {
             selectedNavigationMode = nav.mode;
@@ -1242,6 +1256,12 @@ function setupControls() {
         }
     });
 
+    document.getElementById('manual-distribution')?.addEventListener('change', (e) => {
+        if (ws && wsConnected) {
+            ws.send(JSON.stringify({type: 'manual_distribution', enabled: e.target.checked}));
+        }
+    });
+
     // Manual controls (X/Y/Z/W)
     for (let i = 0; i < manualFaders.length; i++) {
         const input = document.getElementById(`manual-${i}`);
@@ -1605,6 +1625,14 @@ function sendTransportAction(action) {
             type: 'transport',
             action,
         }));
+    }
+}
+
+function syncManualDistribution(enabled) {
+    const input = document.getElementById('manual-distribution');
+    if (input) {
+        input.disabled = typeof enabled !== 'boolean';
+        input.checked = enabled === true;
     }
 }
 

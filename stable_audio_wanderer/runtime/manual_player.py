@@ -34,6 +34,9 @@ class ManualNavigationEngine:
     - wander_speed: Transition speed between neighbors (0.0 = instant, 1.0 = slow)
     """
 
+    _MIN_PERCENTILE = 0.01
+    _MAX_PERCENTILE = 0.99
+
     def __init__(
         self,
         manual_points: np.ndarray,
@@ -66,6 +69,9 @@ class ManualNavigationEngine:
         self.control_dim = int(points.shape[1])
         self.fader_p01 = p01
         self.fader_p99 = p99
+        self._sorted_axes = points.T.copy(order="C")
+        self._sorted_axes.sort(axis=1)
+        self._uniform_slice_distribution = False
         self.tree = cKDTree(self.manual_points, leafsize=max(1, int(leafsize)))
         self.reducer = str(reducer).lower().strip()
         if self.reducer not in ("pca", "umap"):
@@ -144,11 +150,24 @@ class ManualNavigationEngine:
         arr = np.clip(arr, 0.0, 1.0)
         with self._lock:
             self._faders = arr
-            # Reset wandering state when faders change significantly
-            self._current_position = None
-            self._source_position = None
-            self._target_position = None
-            self._wander_progress = 0.0
+            self._reset_wander_position()
+
+    def _reset_wander_position(self) -> None:
+        self._current_position = None
+        self._source_position = None
+        self._target_position = None
+        self._wander_progress = 0.0
+
+    def set_uniform_slice_distribution(self, enabled: bool) -> bool:
+        """Change the fader scale and report whether the target needs refreshing."""
+        if not isinstance(enabled, bool):
+            raise ValueError("uniform slice distribution requires a boolean")
+        with self._lock:
+            if enabled == self._uniform_slice_distribution:
+                return False
+            self._uniform_slice_distribution = enabled
+            self._reset_wander_position()
+            return True
 
     def set_wander_params(self, k: int = None, speed: float = None) -> None:
         """Set wandering parameters."""
@@ -159,8 +178,40 @@ class ManualNavigationEngine:
                 self.wander_speed = float(np.clip(speed, 0.0, 1.0))
 
     def _faders_to_query(self, faders: np.ndarray) -> np.ndarray:
+        if self._uniform_slice_distribution:
+            percentile_span = self._MAX_PERCENTILE - self._MIN_PERCENTILE
+            ranks = (self._MIN_PERCENTILE + faders.astype(np.float64) * percentile_span) * (
+                self.N - 1
+            )
+            lower = np.floor(ranks).astype(np.intp)
+            upper = np.minimum(lower + 1, self.N - 1)
+            axes = np.arange(self.control_dim)
+            fraction = ranks - lower
+            return (
+                (1.0 - fraction) * self._sorted_axes[axes, lower]
+                + fraction * self._sorted_axes[axes, upper]
+            ).astype(np.float32)
+
         span = np.maximum(self.fader_p99 - self.fader_p01, 1e-6)
         return self.fader_p01 + faders * span
+
+    def uniform_faders_for_point(self, index: int) -> np.ndarray:
+        """Return the percentile faders for a selected corpus point."""
+        if type(index) is not int or not 0 <= index < self.N:
+            raise ValueError("invalid manual corpus point index")
+        if self.N == 1:
+            return np.full(self.control_dim, 0.5, dtype=np.float32)
+
+        ranks = np.empty(self.control_dim, dtype=np.float64)
+        for axis, (values, coordinate) in enumerate(
+            zip(self._sorted_axes, self.manual_points[index])
+        ):
+            first = np.searchsorted(values, coordinate, side="left")
+            last = np.searchsorted(values, coordinate, side="right") - 1
+            ranks[axis] = (first + last) / 2.0  # Use the middle rank for ties.
+        percentile_span = self._MAX_PERCENTILE - self._MIN_PERCENTILE
+        faders = (ranks / (self.N - 1) - self._MIN_PERCENTILE) / percentile_span
+        return np.clip(faders, 0.0, 1.0).astype(np.float32)
 
     def _find_neighborhood(
         self, query_point: np.ndarray, k: int
@@ -252,22 +303,23 @@ class ManualNavigationEngine:
             return 1.0
         return float(0.02 + (1.0 - self.wander_speed) * 0.28)
 
-    def _step_from_faders(self, faders: np.ndarray, update_stored_faders: bool) -> ManualFrame:
-        if update_stored_faders:
-            with self._lock:
-                self._faders = faders.copy()
-        query = self._faders_to_query(faders)
-
-        # Find neighborhood
-        k = int(max(1, min(self.wander_k, self.N)))
-        if self.search_mode == "two_stage":
-            neighborhood, distances = self._two_stage_neighborhood(query, k_needed=k)
-        else:
-            neighborhood, distances = self._find_neighborhood(query, k)
-        nearest_idx = int(neighborhood[0])
-
-        # Update wandering state
+    def _step_from_faders(self, faders: Optional[np.ndarray] = None) -> ManualFrame:
         with self._lock:
+            if faders is None:
+                faders = self._faders
+            else:
+                self._faders = faders.copy()
+            query = self._faders_to_query(faders)
+
+            # Find neighborhood
+            k = int(max(1, min(self.wander_k, self.N)))
+            if self.search_mode == "two_stage":
+                neighborhood, distances = self._two_stage_neighborhood(query, k_needed=k)
+            else:
+                neighborhood, distances = self._find_neighborhood(query, k)
+            nearest_idx = int(neighborhood[0])
+
+            # Update wandering state.
             if self._current_position is None:
                 # First call - initialize at nearest
                 self._current_position = self.manual_points[nearest_idx].copy()
@@ -312,24 +364,23 @@ class ManualNavigationEngine:
             current_position = self._current_position.copy()
             wander_progress = float(self._wander_progress)
 
-        # Find actual nearest neighbor to current position for output
-        final_k = 1
-        if self.search_mode == "two_stage":
-            final_indices, final_distances = self._two_stage_neighborhood(
-                current_position, k_needed=final_k
-            )
-        else:
-            final_indices, final_distances = self._find_neighborhood(
-                current_position, final_k
-            )
-        final_idx = int(final_indices[0])
-        final_dist = float(final_distances[0])
+            # Find actual nearest neighbor to current position for output.
+            final_k = 1
+            if self.search_mode == "two_stage":
+                final_indices, final_distances = self._two_stage_neighborhood(
+                    current_position, k_needed=final_k
+                )
+            else:
+                final_indices, final_distances = self._find_neighborhood(
+                    current_position, final_k
+                )
+            final_idx = int(final_indices[0])
+            final_dist = float(final_distances[0])
 
-        with self._lock:
             self._nearest_index = final_idx
             self._nearest_distance = final_dist
 
-        is_wandering = self.wander_k > 1 and wander_progress < 0.999
+            is_wandering = self.wander_k > 1 and wander_progress < 0.999
 
         return ManualFrame(
             nearest_index=final_idx,
@@ -340,9 +391,7 @@ class ManualNavigationEngine:
         )
 
     def step(self) -> ManualFrame:
-        with self._lock:
-            faders = self._faders.copy()
-        return self._step_from_faders(faders, update_stored_faders=False)
+        return self._step_from_faders()
 
     def step_with_faders(self, faders) -> ManualFrame:
         arr = np.asarray(faders, dtype=np.float32).reshape(-1)
@@ -351,7 +400,7 @@ class ManualNavigationEngine:
                 f"Expected {self.control_dim} control values, got {arr.shape[0]}"
             )
         arr = np.clip(arr, 0.0, 1.0)
-        return self._step_from_faders(arr, update_stored_faders=True)
+        return self._step_from_faders(arr)
 
     def get_state(self) -> dict:
         with self._lock:
@@ -362,6 +411,7 @@ class ManualNavigationEngine:
             )
             return {
                 "faders": self._faders.tolist(),
+                "uniform_slice_distribution": self._uniform_slice_distribution,
                 "control_dim": int(self.control_dim),
                 "nearest_index": int(self._nearest_index),
                 "distance": float(self._nearest_distance),
@@ -380,8 +430,5 @@ class ManualNavigationEngine:
 
     def get_current_query(self) -> Tuple[np.ndarray, int, float]:
         with self._lock:
-            faders = self._faders.copy()
-            idx = int(self._nearest_index)
-            dist = float(self._nearest_distance)
-        query = self._faders_to_query(faders)
-        return query.astype(np.float32), idx, dist
+            query = self._faders_to_query(self._faders)
+            return query, int(self._nearest_index), float(self._nearest_distance)
