@@ -6,6 +6,7 @@ A real-time latent space navigation instrument for exploring audio corpora. Audi
 
 - **Latent Navigation** - Explore audio corpora in continuous latent space
 - **Manual Navigation Mode** - 4-axis nearest-frame retrieval in descriptor embedding space (PCA or UMAP)
+- **Descriptors Navigation Mode** - Select corpus frames with up to five scalar audio descriptor targets in the Web interface
 - **Wander Morphologies Mode** - GRU-guided + corpus-locked timbre recomposition
 - **Reorganized Morphologies Mode** - Unit-graph sequencing with optional learned transition scorer
 - **Manifold-Constrained Generation** - Stay on the learned audio manifold with adaptive PCA projection
@@ -663,13 +664,60 @@ Backward compatibility:
 
 The web interface (`web/index.html`) provides:
 - Real-time wander/reorganized 2D projection and manual 3D corpus view
-- Wander/Reorganized/Manual mode tabs with transport Start/Stop buttons
+- Wander, Reorganized, Manual, and Descriptors mode tabs with transport Start/Stop buttons
 - Separate 6-control banks for wander and reorganized modes
 - 4 manual XYZW controls for timbre-space navigation, plus manual wander-k
 - Manual 3D camera nudges (left/right/over/under/forward/backward)
 - Decoder gain and smoothing controls
 - Visualization options (point size, trail length, heatmap)
 - Connection status and position readout
+
+### Descriptor navigation in Perform
+
+For a newly encoded corpus, select **Manual Only** in **Train** to build the
+shared map artifact. Load the corpus in **Navigate**, select **Descriptors**
+while decoding is stopped, and choose **Start Decode**. Brightness and level
+are active by default when available. Use **Add axis** and the axis selectors
+to control one to five scalar descriptors at a time. You can change axes and
+targets during playback.
+
+On a freshly preprocessed corpus, `0` is the lowest measured value for that
+descriptor and `1` is the highest across the retained corpus frames. The
+catalogue omits constant axes. **Approximate scale from archived measurements**
+appears when Perform uses the archived Manual descriptor columns. Their
+preprocessing clipped some extremes, and pitch and its confidence estimate
+require the original measurements. Reprocess a corpus to get its full min–max
+scales.
+
+The blue thumb shows the target, and the orange **Playing** mark shows the
+descriptor at the frame currently rendered. The point on the shared PCA or UMAP
+map follows that same frame. If a combination of targets is scarce, the engine
+selects a nearby frame and the blue and orange values can differ.
+
+Descriptors works with the corpus's ONNX and PyTorch decoders in **Fixed** and
+**Adaptive** window modes. Playback starts at the selected frame. A window
+that extends past the end of its source file repeats its final frame to fill
+the window.
+
+**Local validation on 1 December 2026.** BurntMemory used eight archived
+descriptors across 43,982 frames. A fresh SAME-S corpus from two eight-second
+excerpts had 172 frames and nine usable descriptors with exact scales. Short
+Core Audio runs on a MacBook Pro with muted output exercised one- and two-axis
+sweeps, a sparse target, rapid five-axis gestures, file changes, and file ends.
+The map and Playing values agreed with the rendered corpus frame in every
+sampled WebSocket state.
+
+| SAME-S decoder | Window setting | BurntMemory buffer underruns | Fresh corpus buffer underruns | Target jump to playback cursor |
+|----------------|----------------|------------------------------|-----------------------------|--------------------------------|
+| ONNX CPU | Fixed T4 | 0 | 0 | 397–476 ms |
+| ONNX CPU | Adaptive T2–T8 | 2 on the first run, 0 on repeat | 0 | 126–268 ms |
+| PyTorch MPS | Fixed T4 | 0 | 0 | 393–480 ms |
+| PyTorch MPS | Adaptive T2–T8 | 0 | 0 | 177–267 ms |
+
+The times run from submitting a target to observing its frame on the playback
+clock. On the first BurntMemory adaptive ONNX run, T2 decode time reached
+113 ms at p99 with a 93 ms hop. A separate T4–T8 run on BurntMemory had zero
+underruns and target jumps of 364–483 ms.
 
 ## Corpus Format
 
@@ -696,6 +744,8 @@ The `corpus.npz` file contains (where `D` = latent dim, typically 64):
 | `manual_pca_components` | `[embed_dim, D_desc]` | PCA basis over weighted descriptor space (PCA reducer only) |
 | `manual_pca_mean` | `[D_desc]` | PCA centering mean in weighted descriptor space (PCA reducer only) |
 | `manual_desc_weighted` | `[N, D_desc]` | Full weighted timbre descriptor vectors for two-stage reranking |
+| `descriptor_nav_names` | `[D_scalar]` | Scalar descriptor IDs in the optional Descriptors data |
+| `descriptor_nav_values` | `[N, D_scalar]` | Scalar measurements before Manual weighting, aligned to the retained latent frames |
 | `manual_fader_p01` | `[embed_dim]` | Per-dimension 1st percentile range floor |
 | `manual_fader_p99` | `[embed_dim]` | Per-dimension 99th percentile range ceiling |
 
@@ -834,7 +884,7 @@ for every source or conference build.
 - [FAISS](https://github.com/facebookresearch/faiss) for fast nearest neighbor search
 - [p5.js](https://p5js.org/) for web visualization
 
-### Adaptive windows and Manual textures (Web ONNX)
+### Adaptive windows and Manual textures (Web)
 
 After loading Perform, select **Fixed** or **Adaptive** window length. Adaptive
 mode offers minimum and maximum T from the loaded decoder's supported sizes.
