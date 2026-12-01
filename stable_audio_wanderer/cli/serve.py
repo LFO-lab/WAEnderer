@@ -46,13 +46,13 @@ def _setup_perform_phase(corpus_dir, latent_decoder, config, broadcaster, ws_por
         _resolve_optional_model_path,
         _resolve_reorganized_units_path,
     )
-    from stable_audio_wanderer.io.corpus_io import load_corpus
+    from stable_audio_wanderer.io.corpus_io import load_corpus, read_scalar
+    from stable_audio_wanderer.io.descriptor_corpus import load_descriptor_corpus
     from stable_audio_wanderer.policy.latent_geometry import load_geometry_from_dict
     from stable_audio_wanderer.runtime.decoder_player import DecoderPlayer
     from stable_audio_wanderer.runtime.manifold import ManifoldConfig, ManifoldConstrainedGenerator
     from stable_audio_wanderer.runtime.manual_player import ManualNavigationEngine
     from stable_audio_wanderer.runtime.decoder_transport import DecoderTransportController
-    from stable_audio_wanderer.io.corpus_io import read_scalar
 
     corpus_npz = os.path.join(corpus_dir, "corpus.npz")
     if not os.path.isfile(corpus_npz):
@@ -74,6 +74,7 @@ def _setup_perform_phase(corpus_dir, latent_decoder, config, broadcaster, ws_por
     manual_artifact_path = _resolve_manual_artifact_path(corpus_dir, None)
     manual_data = load_manual_artifact(manual_artifact_path, expected_frames=Z_concat.shape[0])
     print(f"[serve] Manual artifact: {manual_artifact_path}")
+    descriptor_corpus = load_descriptor_corpus(data, expected_frames=Z_concat.shape[0])
 
     wander_model_path = _resolve_optional_model_path(corpus_dir, None, "latent_policy_*.pt")
     reorganized_units_path = _resolve_reorganized_units_path(corpus_dir, None)
@@ -140,6 +141,7 @@ def _setup_perform_phase(corpus_dir, latent_decoder, config, broadcaster, ws_por
             z_mean=Z_mean,
             z_std=Z_std,
             manual_points=manual_data["manual_embed_points"],
+            descriptor_corpus=descriptor_corpus,
             unit_start_idx=wander_graph.get("unit_start_idx"),
             unit_end_idx=wander_graph.get("unit_end_idx"),
             unit_graph_neighbors=wander_graph.get("unit_graph_neighbors"),

@@ -525,6 +525,9 @@ class WSBroadcaster:
                 wander_render = extra.get("wander_render")
                 if isinstance(wander_render, dict):
                     state["wander_render"] = dict(wander_render)
+                descriptor_corpus = extra.get("descriptor_corpus")
+                if isinstance(descriptor_corpus, dict):
+                    state["descriptor_corpus"] = dict(descriptor_corpus)
                 decoder_state = extra.get("decoder")
                 if isinstance(decoder_state, dict):
                     existing_decoder = state.get("decoder")

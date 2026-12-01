@@ -34,6 +34,7 @@ from stable_audio_wanderer.vae import load_vae_adapter
 from stable_audio_wanderer.vae.sae import load_vae, encode_full
 from stable_audio_wanderer.io.audio_io import load_wav
 from stable_audio_wanderer.io.corpus_io import save_corpus
+from stable_audio_wanderer.io.descriptor_corpus import DESCRIPTOR_AXES
 from stable_audio_wanderer.policy import (
     UnitGraphConfig,
     build_v2_unit_artifact,
@@ -868,6 +869,8 @@ def run_preprocess(
 
     # Save corpus
     _emit("save_start")
+    descriptor_nav_names = tuple(DESCRIPTOR_AXES)
+    descriptor_nav_columns = [MANUAL_DESCRIPTOR_NAMES.index(name) for name in descriptor_nav_names]
     save_corpus(
         corpus_path,
         Z_concat=Z_concat,
@@ -895,6 +898,8 @@ def run_preprocess(
         silence_original_frames=np.array(int(silence_original_frames), dtype=np.int64),
         silence_removed_frames=np.array(int(silence_removed_frames), dtype=np.int64),
         window_targets_log2=window_targets_log2,
+        descriptor_nav_names=np.array(descriptor_nav_names, dtype=np.str_),
+        descriptor_nav_values=descriptor_concat[:, descriptor_nav_columns],
         **geometry_arrays,
         **manual_arrays,
         **reorg_embed_arrays,

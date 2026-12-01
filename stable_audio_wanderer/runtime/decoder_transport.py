@@ -23,6 +23,7 @@ from .manual_windows import build_file_bounded_latent_window
 from .overlap_add import StreamingFullOverlapAdd
 from .wander_windows import WanderWindowPlanner
 from .window_controls import AdaptiveWindow, ManualTexture
+from ..io.descriptor_corpus import DescriptorCorpus
 from ..vae.decoder_contract import LatentDecoder
 
 
@@ -74,6 +75,7 @@ class DecoderTransportController:
         z_mean: np.ndarray,
         z_std: np.ndarray,
         manual_points: Optional[np.ndarray] = None,
+        descriptor_corpus: Optional[DescriptorCorpus] = None,
         unit_start_idx: Optional[np.ndarray] = None,
         unit_end_idx: Optional[np.ndarray] = None,
         unit_graph_neighbors: Optional[np.ndarray] = None,
@@ -83,6 +85,7 @@ class DecoderTransportController:
     ) -> None:
         self.nav = nav
         self.manual = manual_engine
+        self.descriptor_corpus = descriptor_corpus
         self.manifold = manifold
         self.decoder = player
         self.latent_decoder = latent_decoder
@@ -932,6 +935,8 @@ class DecoderTransportController:
             },
             "decoder": self._decoder_state(),
         }
+        if self.descriptor_corpus is not None:
+            state["descriptor_corpus"] = self.descriptor_corpus.metadata()
         presentation = self.decoder.get_presentation_state()
         if isinstance(presentation, dict):
             state["presentation"] = dict(presentation)
